@@ -4,6 +4,8 @@ A lightweight, **zero-dependency** Python framework for running an **Evaluatorâ€
 
 > **Are you an AI agent setting up OMCL in another repository?** Read [`AGENT_SETUP.md`](AGENT_SETUP.md) (or load [`SKILL.md`](SKILL.md)).
 
+If you are implementing a long running task on a repo where you have need for a loop, and you have subscriptions to one or more of OpenAI, Google, or Anthropic, this tool allows you to do that autonomously while saving tokens.  You use a smart model to facilitate and create tasks, and sub agents to implement and review those tasks.  For example: use Opus as your facilitator, and Codex 6.2 Sol as your implementor.
+
 ## How It Works
 
 1. **Facilitator** breaks a product plan into atomic, reviewable, dependency-ordered tasks in `.omcl/queue.json` (holding later phases in `.omcl/backlog.json`), tagging each task's Implementor and Reviewer with a model tier:
