@@ -1,0 +1,84 @@
+# OMCL — Orchestrated Maker–Checker Loop
+
+A lightweight, **zero-dependency** Python framework for running an **Evaluator–Optimizer / Reviewer-Gated Ralph Loop** over a structured JSON task queue using **`agy`** (alias `agv`), **`claude`**, or **`codex`**.
+
+> **Are you an AI agent setting up OMCL in another repository?** Read [`AGENT_SETUP.md`](AGENT_SETUP.md) (or load [`SKILL.md`](SKILL.md)).
+
+## How It Works
+
+1. **Facilitator** breaks a product plan into atomic, reviewable, dependency-ordered tasks in `.omcl/queue.json` (holding later phases in `.omcl/backlog.json`), tagging each task's Implementor and Reviewer with a model tier:
+   - **`smart`** — high-reasoning models (e.g., Claude Opus, Google Gemini 4 Neon) for architecture, security, protocols, concurrency, and critical reviews.
+   - **`competent`** — fast, capable models (e.g., Claude Sonnet, OpenAI `gpt-6.2-sol` / Codex, Google Gemini 4 Hydrogen) for bounded features, refactors, UI, and standard reviews.
+2. **Implementor Agent** receives the task spec, locked project decisions, acceptance criteria, verification commands, and (on retries) previous reviewer feedback. It edits code, runs tests, and returns structured JSON (`DONE`, `FAILED`, or `BLOCKED`).
+3. **Reviewer Agent** starts in a **fresh context**, inspects `git diff` and acceptance criteria independently without modifying source files, runs verification checks, and returns structured JSON (`APPROVE`, `REQUEST_CHANGES`, or `BLOCKED`).
+4. **Retries & Circuit Breaker**:
+   - Failed attempts or `REQUEST_CHANGES` feed structured issues back into the next Implementor attempt, up to **`max_attempts` (default: 3)**.
+   - Exhausting 3 attempts—or receiving an explicit `BLOCKED` from either agent—marks the task `blocked` and **stops `--loop` automatically** (pass `--continue-on-blocked` to override).
+   - Every transition prints live ANSI-colored status updates (`green` done/approved, `cyan` active/ready, `yellow` failed/request-changes, `red` blocked).
+
+## Installation
+
+Python 3.10+ stdlib only (no `pip` dependencies required):
+
+```bash
+# Option 1: Editable install (exposes `omcl` globally)
+git clone https://github.com/benjamin-t-brown/omcl.git
+pip install -e ./omcl
+
+# Option 2: Run directly with zero install
+python /path/to/omcl/omcl.py --repo /path/to/your-project status
+```
+
+## Quick Start in Any Project
+
+```bash
+cd /path/to/your-project
+
+# 1. Scaffold .omcl/ (queue.json, backlog.json, models.json, .gitignore)
+omcl init --project my-app
+
+# 2. Edit .omcl/queue.json (define Phase 1 tasks) and .omcl/backlog.json (later phases)
+#    and verify your DAG & schema:
+omcl validate
+omcl status
+
+# 3. Preview commands for your chosen CLI runner
+omcl next --runner agy
+omcl next --runner claude
+omcl next --runner codex
+omcl next --runner mixed
+
+# 4. Run one task or loop through the active phase (auto-stops on blocked)
+omcl run --runner agy --loop --auto-commit
+omcl run --runner codex --loop --auto-commit
+omcl run --runner claude --loop --auto-commit
+omcl run --runner mixed --loop --auto-commit
+
+# Cross-CLI review (e.g. Codex implements, Claude reviews)
+omcl run --implementor-runner codex --reviewer-runner claude --loop --auto-commit
+
+# 5. Once Phase 1 is complete, promote Phase 2 from backlog.json
+omcl backlog
+omcl promote --phase "Phase 2"
+```
+
+## Managing Blocked Tasks
+
+```bash
+omcl status
+omcl unblock P1-01 --reset-attempts --note "Installed missing toolchain"
+omcl block P2-03 --reason "Waiting on API credentials"
+omcl reset P1-01 --clear-history
+```
+
+## Customizing Models & Project Environment
+
+- **Models (`.omcl/models.json`)**: Customize exact model slugs for `agy`, `claude`, `codex`, and `mixed_defaults`, or override at runtime with `--smart-model` / `--competent-model`.
+- **Environment & Project Rules (`.omcl/queue.json`)**:
+  - `context`: Key-value locked decisions injected into every agent prompt.
+  - `environment.path_prepend` / `environment.env`: Directories prepended to `PATH` and environment variables injected into agent subprocesses (e.g., MSYS2, emsdk, virtualenv bin dirs).
+  - `implementor_rules` / `reviewer_rules`: Extra project-specific instructions appended to prompts.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

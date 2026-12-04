@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "project": "my-project",
+  "notes": "Future phases held in backlog until promoted into queue.json via `omcl promote`.",
+  "tasks": []
+}

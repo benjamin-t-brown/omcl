@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReviewerResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verdict",
+    "summary",
+    "acceptance_checks",
+    "issues",
+    "blocked_reason"
+  ],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["APPROVE", "REQUEST_CHANGES", "BLOCKED"],
+      "description": "APPROVE if all acceptance criteria are met and verified, REQUEST_CHANGES if fixable defects remain, BLOCKED if an external/spec blocker makes completion impossible."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Concise independent review summary."
+    },
+    "acceptance_checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["criterion", "passed", "evidence"],
+        "properties": {
+          "criterion": { "type": "string" },
+          "passed": { "type": "boolean" },
+          "evidence": { "type": "string" }
+        }
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "file", "description", "required_fix"],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "major", "minor"]
+          },
+          "file": { "type": "string" },
+          "description": { "type": "string" },
+          "required_fix": { "type": "string" }
+        }
+      }
+    },
+    "blocked_reason": {
+      "type": ["string", "null"],
+      "description": "Required non-empty string when verdict is BLOCKED; null otherwise."
+    }
+  }
+}

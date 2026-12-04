@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImplementorResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary",
+    "files_changed",
+    "checks_run",
+    "blocked_reason"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["DONE", "FAILED", "BLOCKED"],
+      "description": "DONE if implementation and verification passed, FAILED if attempt failed and can be retried, BLOCKED if an external/environmental/spec blocker prevents progress."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Concise technical summary of changes made and verification results."
+    },
+    "files_changed": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Repository-relative paths created or modified."
+    },
+    "checks_run": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "passed", "notes"],
+        "properties": {
+          "command": { "type": "string" },
+          "passed": { "type": "boolean" },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "blocked_reason": {
+      "type": ["string", "null"],
+      "description": "Required non-empty string when status is BLOCKED; null otherwise."
+    }
+  }
+}

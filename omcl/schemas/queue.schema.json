@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OMCLQueue",
+  "type": "object",
+  "required": ["version", "project", "tasks"],
+  "properties": {
+    "version": { "type": "integer", "const": 1 },
+    "project": { "type": "string" },
+    "facilitator_notes": { "type": "string" },
+    "context": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Key-value locked product/architecture decisions injected into every agent prompt."
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "path_prepend": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Optional directories prepended to PATH for agent subprocesses (if they exist)."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Optional environment variables injected into agent subprocesses."
+        }
+      }
+    },
+    "implementor_rules": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional project-specific extra rules appended to the Implementor prompt."
+    },
+    "reviewer_rules": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional project-specific extra rules appended to the Reviewer prompt."
+    },
+    "defaults": {
+      "type": "object",
+      "properties": {
+        "max_attempts": { "type": "integer", "minimum": 1, "default": 3 }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "phase",
+          "title",
+          "description",
+          "depends_on",
+          "target_files",
+          "acceptance_criteria",
+          "verification_commands",
+          "model_recommendations",
+          "max_attempts",
+          "status",
+          "attempts",
+          "blocked_reason",
+          "history"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "phase": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "depends_on": { "type": "array", "items": { "type": "string" } },
+          "target_files": { "type": "array", "items": { "type": "string" } },
+          "acceptance_criteria": { "type": "array", "items": { "type": "string" } },
+          "verification_commands": { "type": "array", "items": { "type": "string" } },
+          "model_recommendations": {
+            "type": "object",
+            "required": ["implementor", "reviewer"],
+            "properties": {
+              "implementor": { "type": "string", "enum": ["smart", "competent"] },
+              "reviewer": { "type": "string", "enum": ["smart", "competent"] },
+              "rationale": { "type": "string" }
+            }
+          },
+          "max_attempts": { "type": "integer", "minimum": 1 },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "in_progress", "in_review", "done", "blocked"]
+          },
+          "attempts": { "type": "integer", "minimum": 0 },
+          "blocked_reason": { "type": ["string", "null"] },
+          "history": { "type": "array" }
+        }
+      }
+    }
+  }
+}

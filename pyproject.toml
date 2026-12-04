@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omcl"
+version = "0.1.0"
+description = "Orchestrated Maker-Checker Loop — a zero-dependency Facilitator/Implementor/Reviewer task-queue runner for agy, claude, and codex."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+omcl = "omcl.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["omcl*"]
+
+[tool.setuptools.package-data]
+omcl = ["schemas/*.json", "templates/*.json"]

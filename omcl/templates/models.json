@@ -1,0 +1,91 @@
+{
+  "description": "Maps Facilitator model tiers ('smart' vs 'competent') to CLI model names for agy, claude, and codex.",
+  "tiers": {
+    "smart": {
+      "description": "High-reasoning tier for architecture, security hardening, protocols, concurrency, and critical reviews (e.g., Claude Opus, Google Gemini 4 Neon).",
+      "recommended_families": [
+        "Claude Opus",
+        "Google Gemini 4 Neon"
+      ]
+    },
+    "competent": {
+      "description": "Fast, capable tier for well-scoped features, refactors, UI, packaging, and standard reviews (e.g., Claude Sonnet, OpenAI Sol / Codex, Google Gemini 4 Hydrogen).",
+      "recommended_families": [
+        "Claude Sonnet 5.5",
+        "OpenAI Sol 6.2",
+        "Google Gemini 4 Hydrogen"
+      ]
+    }
+  },
+  "runners": {
+    "agy": {
+      "executable": "agy",
+      "aliases": ["agv"],
+      "tiers": {
+        "smart": {
+          "model": "gemini-4-neon-high",
+          "alternatives": ["claude-opus-5-5-high", "gemini-4-neon-xhigh"],
+          "effort": "high"
+        },
+        "competent": {
+          "model": "gemini-4-hydrogen-medium",
+          "alternatives": ["claude-sonnet-5-5-medium", "gemini-4-hydrogen-high"],
+          "effort": "medium"
+        }
+      },
+      "implementor_mode": "auto",
+      "reviewer_mode": "auto",
+      "extra_args": []
+    },
+    "claude": {
+      "executable": "claude",
+      "aliases": [],
+      "tiers": {
+        "smart": {
+          "model": "opus",
+          "alternatives": ["claude-opus-5-5"],
+          "effort": "high"
+        },
+        "competent": {
+          "model": "sonnet",
+          "alternatives": ["claude-sonnet-5-5"],
+          "effort": "medium"
+        }
+      },
+      "implementor_permission_mode": "acceptEdits",
+      "reviewer_permission_mode": "auto",
+      "reviewer_extra_args": ["--tools", "Read,Glob,Grep,Bash"],
+      "extra_args": []
+    },
+    "codex": {
+      "executable": "codex",
+      "aliases": [],
+      "tiers": {
+        "smart": {
+          "model": "gpt-6.2-sol",
+          "alternatives": ["gpt-6.2-sol", "o3"],
+          "config_overrides": ["model_reasoning_effort=\"high\""]
+        },
+        "competent": {
+          "model": "gpt-6.2-sol",
+          "alternatives": ["gpt-6.2-sol"],
+          "config_overrides": ["model_reasoning_effort=\"medium\""]
+        }
+      },
+      "implementor_sandbox": "workspace-write",
+      "reviewer_sandbox": "workspace-write",
+      "extra_args": []
+    }
+  },
+  "mixed_defaults": {
+    "description": "Used when --runner mixed is selected: maps each tier to a specific runner + model.",
+    "smart": {
+      "runner": "agy",
+      "model": "gemini-4-neon-high"
+    },
+    "competent": {
+      "runner": "codex",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

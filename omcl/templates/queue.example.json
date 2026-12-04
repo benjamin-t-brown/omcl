@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "project": "my-project",
+  "facilitator_notes": "Phase 1 active task queue. Keep tasks atomic, reviewable, and objectively verifiable.",
+  "context": {
+    "architecture": "Document key locked architectural decisions here so every agent stays aligned."
+  },
+  "environment": {
+    "path_prepend": [],
+    "env": {}
+  },
+  "implementor_rules": [],
+  "reviewer_rules": [],
+  "defaults": {
+    "max_attempts": 3
+  },
+  "tasks": [
+    {
+      "id": "P1-01",
+      "phase": "Phase 1: Foundation",
+      "title": "Example starter task — replace with your first real feature",
+      "description": "Describe the exact change, edge cases, and expected behavior.",
+      "depends_on": [],
+      "target_files": ["src/", "tests/"],
+      "acceptance_criteria": [
+        "Feature meets specification with clean error handling.",
+        "Automated tests cover normal and edge cases and pass."
+      ],
+      "verification_commands": [
+        "pytest"
+      ],
+      "model_recommendations": {
+        "implementor": "competent",
+        "reviewer": "smart",
+        "rationale": "Example assignment: competent implements, smart reviews."
+      },
+      "max_attempts": 3,
+      "status": "pending",
+      "attempts": 0,
+      "blocked_reason": null,
+      "history": []
+    }
+  ]
+}
