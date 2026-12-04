@@ -321,8 +321,10 @@ def build_cli_command(
 
     if resolved.runner == "claude":
         perm_key = f"{role}_permission_mode"
-        perm_mode = runner_cfg.get(perm_key, "acceptEdits" if role == "implementor" else "auto")
-        schema_inline = json.dumps(load_json(schema_path), separators=(",", ":"))
+        perm_mode = runner_cfg.get(perm_key, "auto")
+        schema_obj = load_json(schema_path)
+        schema_obj.pop("$schema", None)  # Claude's Ajv validator rejects draft 2020-12 $schema URI
+        schema_inline = json.dumps(schema_obj, separators=(",", ":"))
         cmd = [
             resolved.executable,
             "-p",

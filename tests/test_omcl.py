@@ -138,6 +138,8 @@ class TestOMCL(unittest.TestCase):
                     self.assertFalse("--sandbox" in cmd_impl and "--approve-for-me" in cmd_impl)
                 if runner == "claude":
                     self.assertIn("--tools", cmd_rev)
+                    schema_arg = cmd_impl[cmd_impl.index("--json-schema") + 1]
+                    self.assertNotIn("$schema", json.loads(schema_arg))
 
     def test_subprocess_env_injection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -52,7 +52,7 @@
           "effort": "medium"
         }
       },
-      "implementor_permission_mode": "acceptEdits",
+      "implementor_permission_mode": "auto",
       "reviewer_permission_mode": "auto",
       "reviewer_extra_args": ["--tools", "Read,Glob,Grep,Bash"],
       "extra_args": []
