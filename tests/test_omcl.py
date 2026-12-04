@@ -353,5 +353,11 @@ class TestOMCL(unittest.TestCase):
         self.assertFalse(args.continue_on_blocked)
 
 
+    def test_duration_formatting(self) -> None:
+        self.assertEqual(omcl.format_duration(12.34), "12.3s")
+        self.assertEqual(omcl.format_duration(125), "2m 05s")
+        self.assertEqual(omcl.format_duration(3725), "1h 02m 05s")
+
+
 if __name__ == "__main__":
     unittest.main()

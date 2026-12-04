@@ -120,6 +120,32 @@ def utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def format_duration(seconds: float) -> str:
+    secs = max(0.0, float(seconds))
+    if secs < 60.0:
+        return f"{secs:.1f}s"
+    total_int = int(round(secs))
+    hours, rem = divmod(total_int, 3600)
+    minutes, sec = divmod(rem, 60)
+    if hours > 0:
+        return f"{hours}h {minutes:02d}m {sec:02d}s"
+    return f"{minutes}m {sec:02d}s"
+
+
+def task_elapsed_seconds(task: dict[str, Any]) -> float:
+    stored = task.get("total_duration_sec")
+    if isinstance(stored, (int, float)) and stored > 0:
+        return float(stored)
+    total = 0.0
+    for entry in task.get("history") or []:
+        for role in ("implementor", "reviewer"):
+            r = entry.get(role) or {}
+            d = r.get("duration_sec")
+            if isinstance(d, (int, float)):
+                total += float(d)
+    return total
+
+
 def load_json(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as fh:
         return json.load(fh)
@@ -1044,6 +1070,15 @@ def run_single_task(
         print(f"  [DRY-RUN] Reviewer cmd:    {' '.join(rev_cmd)}")
         return "dry_run"
 
+    task_started = dt.datetime.now(dt.timezone.utc)
+
+    def _record_task_elapsed() -> str:
+        run_secs = (dt.datetime.now(dt.timezone.utc) - task_started).total_seconds()
+        prev_total = task_elapsed_seconds(task) if task.get("total_duration_sec") else 0.0
+        total_secs = round(prev_total + run_secs, 2)
+        task["total_duration_sec"] = total_secs
+        return format_duration(total_secs)
+
     while task["attempts"] < max_attempts:
         attempt_num = int(task["attempts"]) + 1
         task["attempts"] = attempt_num
@@ -1099,15 +1134,16 @@ def run_single_task(
             reason = impl_res.error or impl_parsed.get("summary") or "Implementor reported FAILED"
             print(
                 f"  {paint('[FAILED]', ANSI_YELLOW)} {task['id']} implementor "
-                f"(attempt {attempt_num}/{max_attempts}, {impl_res.duration_sec:.1f}s): {reason}"
+                f"(attempt {attempt_num}/{max_attempts}, {format_duration(impl_res.duration_sec)}): {reason}"
             )
             attempt_record["finished_at"] = utc_now_iso()
             task.setdefault("history", []).append(attempt_record)
             if attempt_num >= max_attempts:
+                total_str = _record_task_elapsed()
                 task["status"] = "blocked"
                 task["blocked_reason"] = f"Implementor failed after {max_attempts} attempts: {reason}"
                 atomic_write_json(paths.queue_path, queue_data)
-                print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']}: {task['blocked_reason']}")
+                print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']} (task total {total_str}): {task['blocked_reason']}")
                 print_queue_snapshot(queue_data)
                 return "blocked"
             task["status"] = "pending"
@@ -1119,15 +1155,16 @@ def run_single_task(
             reason = impl_parsed.get("blocked_reason") or impl_parsed.get("summary") or "Blocked by implementor"
             attempt_record["finished_at"] = utc_now_iso()
             task.setdefault("history", []).append(attempt_record)
+            total_str = _record_task_elapsed()
             task["status"] = "blocked"
             task["blocked_reason"] = f"Implementor blocked (attempt {attempt_num}): {reason}"
             atomic_write_json(paths.queue_path, queue_data)
-            print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']}: {task['blocked_reason']}")
+            print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']} (task total {total_str}): {task['blocked_reason']}")
             print_queue_snapshot(queue_data)
             return "blocked"
 
         print(
-            f"  {paint('[IMPL DONE]', ANSI_GREEN)} {task['id']} ({impl_res.duration_sec:.1f}s): "
+            f"  {paint('[IMPL DONE]', ANSI_GREEN)} {task['id']} ({format_duration(impl_res.duration_sec)}): "
             f"{impl_parsed.get('summary', '')}"
         )
         task["status"] = "in_review"
@@ -1175,12 +1212,14 @@ def run_single_task(
         task.setdefault("history", []).append(attempt_record)
 
         if rev_res.ok and rev_parsed.get("verdict") == "APPROVE":
+            total_str = _record_task_elapsed()
             task["status"] = "done"
             task["blocked_reason"] = None
             atomic_write_json(paths.queue_path, queue_data)
             print(
                 f"  {paint('[DONE / APPROVED]', ANSI_GREEN)} {task['id']} on attempt "
-                f"{attempt_num}/{max_attempts} ({rev_res.duration_sec:.1f}s): {rev_parsed.get('summary', '')}"
+                f"{attempt_num}/{max_attempts} (review {format_duration(rev_res.duration_sec)}, "
+                f"task total {total_str}): {rev_parsed.get('summary', '')}"
             )
             if auto_commit:
                 _auto_commit_task(paths.repo_root, task)
@@ -1189,10 +1228,11 @@ def run_single_task(
 
         if rev_res.ok and rev_parsed.get("verdict") == "BLOCKED":
             reason = rev_parsed.get("blocked_reason") or rev_parsed.get("summary") or "Blocked by reviewer"
+            total_str = _record_task_elapsed()
             task["status"] = "blocked"
             task["blocked_reason"] = f"Reviewer blocked (attempt {attempt_num}): {reason}"
             atomic_write_json(paths.queue_path, queue_data)
-            print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']}: {task['blocked_reason']}")
+            print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']} (task total {total_str}): {task['blocked_reason']}")
             print_queue_snapshot(queue_data)
             return "blocked"
 
@@ -1200,13 +1240,15 @@ def run_single_task(
         issue_count = len(rev_parsed.get("issues") or [])
         print(
             f"  {paint('[REQUEST_CHANGES]', ANSI_YELLOW)} {task['id']} rejected attempt "
-            f"{attempt_num}/{max_attempts} ({rev_res.duration_sec:.1f}s, {issue_count} issue(s)): {reason}"
+            f"{attempt_num}/{max_attempts} (review {format_duration(rev_res.duration_sec)}, "
+            f"{issue_count} issue(s)): {reason}"
         )
         if attempt_num >= max_attempts:
+            total_str = _record_task_elapsed()
             task["status"] = "blocked"
             task["blocked_reason"] = f"Failed review after {max_attempts} attempts: {reason}"
             atomic_write_json(paths.queue_path, queue_data)
-            print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']}: {task['blocked_reason']}")
+            print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']} (task total {total_str}): {task['blocked_reason']}")
             print_queue_snapshot(queue_data)
             return "blocked"
 
@@ -1269,7 +1311,7 @@ def cmd_status(paths: WorkspacePaths) -> int:
     ready_count = 0
 
     print(f"Project: {queue_data.get('project')}  ({len(tasks)} tasks)  [{paths.queue_path}]\n")
-    header = f"{'ID':<7} {'STATUS':<11} {'ATT':<5} {'IMPL':<9} {'REV':<9} {'DEPS':<16} TITLE"
+    header = f"{'ID':<7} {'STATUS':<11} {'ATT':<5} {'TIME':<9} {'IMPL':<9} {'REV':<9} {'DEPS':<16} TITLE"
     print(header)
     print("-" * len(header) + "-" * 40)
 
@@ -1286,10 +1328,12 @@ def cmd_status(paths: WorkspacePaths) -> int:
             status_label = "ready"
 
         att = f"{task.get('attempts', 0)}/{task.get('max_attempts', 3)}"
+        elapsed_secs = task_elapsed_seconds(task)
+        time_str = format_duration(elapsed_secs) if elapsed_secs > 0 else "-"
         recs = task.get("model_recommendations", {})
         deps_str = ",".join(task.get("depends_on") or []) or "-"
         print(
-            f"{task['id']:<7} {format_status_badge(status_label, 11)} {att:<5} "
+            f"{task['id']:<7} {format_status_badge(status_label, 11)} {att:<5} {time_str:<9} "
             f"{recs.get('implementor', '?'):<9} {recs.get('reviewer', '?'):<9} "
             f"{deps_str:<16} {task['title']}"
         )
@@ -1445,6 +1489,7 @@ def cmd_run(args: argparse.Namespace, paths: WorkspacePaths) -> int:
     impl_runner = args.implementor_runner or args.runner
     rev_runner = args.reviewer_runner or args.runner
 
+    loop_started = dt.datetime.now(dt.timezone.utc)
     executed = 0
     while True:
         queue_data = load_json(paths.queue_path)
@@ -1487,12 +1532,16 @@ def cmd_run(args: argparse.Namespace, paths: WorkspacePaths) -> int:
             print(f"\nReached --max-tasks={args.max_tasks}.")
             break
         if outcome == "blocked" and not args.continue_on_blocked:
+            loop_elapsed = format_duration((dt.datetime.now(dt.timezone.utc) - loop_started).total_seconds())
             print(
                 f"\n{paint('Stopping loop because a task became blocked', ANSI_RED)} "
-                "(use --continue-on-blocked to keep going)."
+                f"({executed} task(s) attempted in {loop_elapsed}; use --continue-on-blocked to keep going)."
             )
             return 2
 
+    if executed > 0 and not args.dry_run:
+        loop_elapsed = format_duration((dt.datetime.now(dt.timezone.utc) - loop_started).total_seconds())
+        print(f"\n{paint('Run complete:', ANSI_GREEN)} {executed} task(s) processed in {loop_elapsed}.")
     return 0
 
 
@@ -1553,6 +1602,7 @@ def cmd_reset(args: argparse.Namespace, paths: WorkspacePaths) -> int:
     task["blocked_reason"] = None
     if args.clear_history:
         task["history"] = []
+        task["total_duration_sec"] = 0.0
     atomic_write_json(paths.queue_path, queue_data)
     print(f"{paint('[RESET]', ANSI_CYAN)} {args.task_id} -> pending (attempts=0).")
     return 0
