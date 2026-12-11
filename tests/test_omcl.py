@@ -366,6 +366,80 @@ class TestOMCL(unittest.TestCase):
         self.assertTrue(any("T1: attempts" in e for e in errors), errors)
         self.assertTrue(any("T2: history" in e for e in errors), errors)
 
+    def _review_retry_run(self, first_review: Any) -> tuple[str, list[str], dict[str, Any]]:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = omcl.resolve_workspace_paths(repo=Path(tmp))
+            omcl.atomic_write_json(paths.queue_path, make_sample_queue())
+            calls: list[str] = []
+
+            def executor(resolved, models_cfg, queue_data, role, *rest):
+                calls.append(role)
+                if role == "implementor":
+                    return omcl.AgentInvocationResult(
+                        ok=True,
+                        exit_code=0,
+                        parsed={"status": "DONE", "summary": "done", "files_changed": [], "checks_run": [], "blocked_reason": None},
+                        stdout="",
+                        stderr="",
+                        error=None,
+                        command=["mock"],
+                        duration_sec=0.1,
+                    )
+                if calls.count("reviewer") == 1:
+                    return first_review
+                return omcl.AgentInvocationResult(
+                    ok=True,
+                    exit_code=0,
+                    parsed={"verdict": "APPROVE", "summary": "ok", "acceptance_checks": [], "issues": [], "blocked_reason": None},
+                    stdout="",
+                    stderr="",
+                    error=None,
+                    command=["mock"],
+                    duration_sec=0.1,
+                )
+
+            outcome = omcl.run_single_task(
+                paths=paths,
+                models_cfg=self.models_cfg,
+                task_id="T1",
+                impl_runner="claude",
+                rev_runner="claude",
+                executor=executor,
+            )
+            return outcome, calls, omcl.load_json(paths.queue_path)["tasks"][0]
+
+    def test_reviewer_without_valid_json_is_retried_once_in_the_same_attempt(self) -> None:
+        crashed = omcl.AgentInvocationResult(
+            ok=False,
+            exit_code=1,
+            parsed=None,
+            stdout="",
+            stderr="",
+            error="claude exited with code 1 and no valid JSON result.",
+            command=["mock"],
+            duration_sec=0.1,
+        )
+        outcome, calls, task = self._review_retry_run(crashed)
+        self.assertEqual(outcome, "done")
+        self.assertEqual(calls, ["implementor", "reviewer", "reviewer"])
+        self.assertEqual(task["attempts"], 1)
+        self.assertIn("no valid JSON", task["history"][0]["reviewer_retry_error"])
+
+    def test_reviewer_timeout_is_not_retried(self) -> None:
+        timed_out = omcl.AgentInvocationResult(
+            ok=False,
+            exit_code=124,
+            parsed=None,
+            stdout="",
+            stderr="",
+            error="reviewer timed out after 1s",
+            command=["mock"],
+            duration_sec=1.0,
+        )
+        outcome, calls, task = self._review_retry_run(timed_out)
+        self.assertEqual(calls[:3], ["implementor", "reviewer", "implementor"])
+        self.assertNotIn("reviewer_retry_error", task["history"][0])
+
     def test_run_defaults_missing_attempts_and_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = omcl.resolve_workspace_paths(repo=Path(tmp))
