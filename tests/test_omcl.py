@@ -355,6 +355,50 @@ class TestOMCL(unittest.TestCase):
         self.assertFalse(args.continue_on_blocked)
 
 
+    def test_bookkeeping_fields_may_be_omitted_but_not_malformed(self) -> None:
+        queue = make_sample_queue()
+        for field in ("attempts", "history"):
+            del queue["tasks"][0][field]
+        self.assertEqual(omcl.validate_queue(queue, self.models_cfg), [])
+        queue["tasks"][0]["attempts"] = -1
+        queue["tasks"][1]["history"] = "none"
+        errors = omcl.validate_queue(queue, self.models_cfg)
+        self.assertTrue(any("T1: attempts" in e for e in errors), errors)
+        self.assertTrue(any("T2: history" in e for e in errors), errors)
+
+    def test_run_defaults_missing_attempts_and_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = omcl.resolve_workspace_paths(repo=Path(tmp))
+            sample = make_sample_queue()
+            for field in ("attempts", "history"):
+                del sample["tasks"][0][field]
+            omcl.atomic_write_json(paths.queue_path, sample)
+
+            def blocked(resolved, models_cfg, queue_data, role, *rest):
+                return omcl.AgentInvocationResult(
+                    ok=True,
+                    exit_code=0,
+                    parsed={"status": "BLOCKED", "summary": "x", "files_changed": [], "checks_run": [], "blocked_reason": "stop"},
+                    stdout="",
+                    stderr="",
+                    error=None,
+                    command=["mock"],
+                    duration_sec=0.1,
+                )
+
+            outcome = omcl.run_single_task(
+                paths=paths,
+                models_cfg=self.models_cfg,
+                task_id="T1",
+                impl_runner="codex",
+                rev_runner="codex",
+                executor=blocked,
+            )
+            self.assertEqual(outcome, "blocked")
+            saved = omcl.load_json(paths.queue_path)["tasks"][0]
+            self.assertEqual(saved["attempts"], 1)
+            self.assertEqual(len(saved["history"]), 1)
+
     def test_duration_formatting(self) -> None:
         self.assertEqual(omcl.format_duration(12.34), "12.3s")
         self.assertEqual(omcl.format_duration(125), "2m 05s")
