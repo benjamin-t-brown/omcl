@@ -570,6 +570,16 @@ def _format_project_context(queue_data: dict[str, Any]) -> str:
     return "\n".join(f"- **{k}**: {v}" for k, v in ctx.items())
 
 
+# An agent's stray `find /` once ran for hours after its session ended, pinning a core.
+BOUNDED_COMMANDS_RULE = (
+    "**Keep every command bounded and clean up after yourself.** Search only inside the repository or a specific known "
+    "directory: never `find /`, `find C:/`, `dir /s` on a drive root, or any other recursive search of the whole "
+    "filesystem (to find a log or build output, look in the paths the code or task names). Give anything that could run "
+    "long a timeout, and before you return, stop every process you started (servers, browsers, harnesses, background "
+    "jobs) so nothing outlives your session."
+)
+
+
 def build_implementor_prompt(
     queue_data: dict[str, Any],
     task: dict[str, Any],
@@ -618,7 +628,8 @@ def build_implementor_prompt(
 2. Run all required verification commands and fix any build warnings, test failures, or regressions before finishing.
 3. Do NOT modify `{queue_rel_path}` or commit to git (OMCL handles queue state and optional commits).
 4. If you encounter an unresolvable external blocker (missing required tool/credential/network asset or contradictory spec) that cannot be fixed by retrying, return `"status": "BLOCKED"` with a clear `"blocked_reason"`.
-5. Your FINAL response MUST be a single valid JSON object matching the schema below (no extra commentary outside JSON).{extra_rules_md}
+5. {BOUNDED_COMMANDS_RULE}
+6. Your FINAL response MUST be a single valid JSON object matching the schema below (no extra commentary outside JSON).{extra_rules_md}
 
 ```json
 {schema_text.strip()}
@@ -685,7 +696,8 @@ def build_reviewer_prompt(
 4. Return `"verdict": "APPROVE"` ONLY if every acceptance criterion is genuinely met and verification passes with zero critical/major issues.
 5. Return `"verdict": "REQUEST_CHANGES"` with concrete, actionable `issues` (`file`, `description`, `required_fix`) if any criterion is missed or any defect remains.
 6. Return `"verdict": "BLOCKED"` ONLY if an external/environmental/spec blocker makes completion impossible.
-7. Your FINAL response MUST be a single valid JSON object matching the schema below (no extra commentary outside JSON).{extra_rules_md}
+7. {BOUNDED_COMMANDS_RULE}
+8. Your FINAL response MUST be a single valid JSON object matching the schema below (no extra commentary outside JSON).{extra_rules_md}
 
 ```json
 {schema_text.strip()}

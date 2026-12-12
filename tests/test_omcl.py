@@ -440,6 +440,15 @@ class TestOMCL(unittest.TestCase):
         self.assertEqual(calls[:3], ["implementor", "reviewer", "implementor"])
         self.assertNotIn("reviewer_retry_error", task["history"][0])
 
+    def test_prompts_forbid_unbounded_filesystem_searches(self) -> None:
+        queue = make_sample_queue()
+        task = queue["tasks"][0]
+        impl = omcl.build_implementor_prompt(queue, task, 1, 3)
+        rev = omcl.build_reviewer_prompt(queue, task, 1, 3, {"status": "DONE"}, "", "")
+        for prompt in (impl, rev):
+            self.assertIn(omcl.BOUNDED_COMMANDS_RULE, prompt)
+            self.assertIn("never `find /`", prompt)
+
     def test_run_defaults_missing_attempts_and_history(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = omcl.resolve_workspace_paths(repo=Path(tmp))
