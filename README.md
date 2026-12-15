@@ -1,10 +1,10 @@
 # OMCL — Orchestrated Maker–Checker Loop
 
-A lightweight, **zero-dependency** Python framework for running an **Evaluator–Optimizer / Reviewer-Gated Ralph Loop** over a structured JSON task queue using **`agy`** (alias `agv`), **`claude`**, or **`codex`**.
+This repo provides a simple way for you to run long running AI tasks with retries and validation, regardless of which model or provider you have access to.  For example, you can have a facilitator Opus agent design a project for you and split it into tasks on this project's task queue, then have that facilitator run the provided python loop script with codex Sol 6.2 Medium as an implementor and AGY Neon High as a reviewer, and iterate until the task is complete or it hits limits.  Useful for larger projects.  Total overkill for smaller tweaks.
 
 > **Are you an AI agent setting up OMCL in another repository?** Read [`AGENT_SETUP.md`](AGENT_SETUP.md) (or load [`SKILL.md`](SKILL.md)).
 
-If you are implementing a long running task on a repo where you have need for a loop, and you have subscriptions to one or more of OpenAI, Google, or Anthropic, this tool allows you to do that autonomously while saving tokens.  You use a smart model to facilitate and create tasks, and sub agents to implement and review those tasks.  For example: use Opus as your facilitator, and Codex 6.2 Sol as your implementor.
+If you are implementing a long running task on a repo where you have need for a loop, and you have subscriptions to one or more of OpenAI, Google, or Anthropic, this tool allows you to do that autonomously while saving tokens.  You use a smart model to facilitate and create tasks, and sub agents to implement and review those tasks.
 
 ## How It Works
 
