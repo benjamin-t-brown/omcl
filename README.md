@@ -1,6 +1,6 @@
-# OMCL — Orchestrated Maker–Checker Loop
+# OMCL - Orchestrated Maker–Checker Loop
 
-This repo provides a simple way for you to run long running AI tasks with retries and validation, regardless of which model or provider you have access to.  For example, you can have a facilitator Opus agent design a project for you and split it into tasks on this project's task queue, then have that facilitator run the provided python loop script with codex Sol 6.2 Medium as an implementor and AGY Neon High as a reviewer, and iterate until the task is complete or it hits limits.  Useful for larger projects.  Total overkill for smaller tweaks.
+This repo provides a simple way for you to run long running AI tasks with retries and validation, regardless of which model or provider you have access to.  For example, you can have a facilitator Opus agent design a project for you and split it into tasks on OMCL's task queue, then have that facilitator run the provided python loop script with codex Sol 6.2 Medium as an implementor and Gemeni Neon High as a reviewer, and iterate until the task is complete or it hits limits.  Useful for larger projects.  Total overkill for smaller tweaks.
 
 > **Are you an AI agent setting up OMCL in another repository?** Read [`AGENT_SETUP.md`](AGENT_SETUP.md) (or load [`SKILL.md`](SKILL.md)).
 
@@ -9,8 +9,8 @@ If you are implementing a long running task on a repo where you have need for a 
 ## How It Works
 
 1. **Facilitator** breaks a product plan into atomic, reviewable, dependency-ordered tasks in `.omcl/queue.json` (holding later phases in `.omcl/backlog.json`), tagging each task's Implementor and Reviewer with a model tier:
-   - **`smart`** — high-reasoning models (e.g., Claude Opus, Google Gemini 4 Neon) for architecture, security, protocols, concurrency, and critical reviews.
-   - **`competent`** — fast, capable models (e.g., Claude Sonnet, OpenAI `gpt-6.2-sol` / Codex, Google Gemini 4 Hydrogen) for bounded features, refactors, UI, and standard reviews.
+   - **`smart`** - high-reasoning models (e.g., Claude Opus, Google Gemini 4 Neon) for architecture, security, protocols, concurrency, and critical reviews.
+   - **`competent`** - fast, capable models (e.g., Claude Sonnet, OpenAI `gpt-6.2-sol` / Codex, Google Gemini 4 Hydrogen) for bounded features, refactors, UI, and standard reviews.
 2. **Implementor Agent** receives the task spec, locked project decisions, acceptance criteria, verification commands, and (on retries) previous reviewer feedback. It edits code, runs tests, and returns structured JSON (`DONE`, `FAILED`, or `BLOCKED`).
 3. **Reviewer Agent** starts in a **fresh context**, inspects `git diff` and acceptance criteria independently without modifying source files, runs verification checks, and returns structured JSON (`APPROVE`, `REQUEST_CHANGES`, or `BLOCKED`).
 4. **Retries & Circuit Breaker**:
