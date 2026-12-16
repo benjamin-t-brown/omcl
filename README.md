@@ -1,4 +1,4 @@
-# OMCL - Orchestrated Maker–Checker Loop
+# OMCL - Orchestrated Maker-Checker Loop
 
 This repo provides a simple way for you to run long running AI tasks with retries and validation, regardless of which model or provider you have access to.  For example, you can have a facilitator Opus agent design a project for you and split it into tasks on OMCL's task queue, then have that facilitator run the provided python loop script with codex Sol 6.2 Medium as an implementor and Gemeni Neon High as a reviewer, and iterate until the task is complete or it hits limits.  Useful for larger projects.  Total overkill for smaller tweaks.
 
