@@ -33,6 +33,9 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+from . import winjob
+from .lease import Lease, LeaseHeld
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 SCHEMAS_DIR = PACKAGE_DIR / "schemas"
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
@@ -42,12 +45,14 @@ REVIEWER_SCHEMA_PATH = SCHEMAS_DIR / "reviewer_result.schema.json"
 DEFAULT_MODELS_TEMPLATE = TEMPLATES_DIR / "models.json"
 DEFAULT_QUEUE_TEMPLATE = TEMPLATES_DIR / "queue.example.json"
 DEFAULT_BACKLOG_TEMPLATE = TEMPLATES_DIR / "backlog.example.json"
+LEASE_NAME = "run.lock"
 
 RUNNER_ALIASES = {
     "agy": "agy",
     "agv": "agy",
     "claude": "claude",
     "codex": "codex",
+    "opencode": "opencode",
     "mixed": "mixed",
 }
 
@@ -247,18 +252,28 @@ def resolve_model(
             raise ValueError(f"models.json missing mixed_defaults.{tier}")
         actual_runner = normalize_runner_name(mixed["runner"])
         runner_cfg = models_cfg["runners"][actual_runner]
-        tier_cfg = runner_cfg["tiers"][tier]
-        model = mixed.get("model") or tier_cfg["model"]
+        tier_cfg = runner_cfg.get("tiers", {}).get(tier) or {}
+        model = mixed.get("model") or tier_cfg.get("model")
     else:
         actual_runner = runner_norm
         runner_cfg = models_cfg["runners"][actual_runner]
-        tier_cfg = runner_cfg["tiers"][tier]
-        model = tier_cfg["model"]
+        tier_cfg = runner_cfg.get("tiers", {}).get(tier)
+        if tier_cfg is None:
+            tier_cfg = {}
+            model = None
+        else:
+            model = tier_cfg.get("model")
 
     if tier == "smart" and smart_override:
         model = smart_override
     elif tier == "competent" and competent_override:
         model = competent_override
+
+    if not model:
+        raise ValueError(
+            f"Runner '{actual_runner}' has no '{tier}' tier model configured in models.json "
+            f"(use --runner mixed or pass --{tier}-model)."
+        )
 
     return ResolvedModel(
         runner=actual_runner,
@@ -281,7 +296,7 @@ def build_cli_command(
     prompt_text: str | None = None,
     prompt_path: Path | None = None,
 ) -> list[str]:
-    """Build exact non-interactive CLI invocation for agy, claude, or codex."""
+    """Build exact non-interactive CLI invocation for agy, claude, codex, or opencode."""
     if role not in ("implementor", "reviewer"):
         raise ValueError(f"Invalid role: {role}")
 
@@ -372,6 +387,23 @@ def build_cli_command(
             cmd.extend(["-c", override])
         cmd.extend(extra_args)
         cmd.append("-")
+        return cmd
+
+    if resolved.runner == "opencode":
+        cmd = [
+            resolved.executable,
+            "run",
+            "--model",
+            resolved.model,
+        ]
+        # A private server keeps the agent session inside omcl's process tree, so
+        # stopping omcl (or a timeout) ends it. Attached to the shared background
+        # service, the session would keep running after omcl exits.
+        if "--standalone" not in extra_args and "--server" not in extra_args:
+            cmd.append("--standalone")
+        if yolo and "--auto" not in extra_args:
+            cmd.append("--auto")
+        cmd.extend(extra_args)
         return cmd
 
     raise ValueError(f"Unsupported runner '{resolved.runner}'")
@@ -545,6 +577,10 @@ def format_previous_attempts(task: dict[str, Any]) -> str:
                 lines.append(f"  Summary: {impl['summary']}")
             if impl.get("error"):
                 lines.append(f"  Error: {impl['error']}")
+        failed = [r for r in entry.get("verification") or [] if not r.get("passed")]
+        if failed:
+            lines.append("- Supervisor-run verification FAILED (run by OMCL after the implementor finished):")
+            lines.append(format_verification(failed, with_output=True))
         rev = entry.get("reviewer") or {}
         if rev:
             lines.append(f"- Reviewer ({rev.get('runner')}/{rev.get('model')}): verdict={rev.get('verdict')}")
@@ -586,6 +622,7 @@ def build_implementor_prompt(
     attempt: int,
     max_attempts: int,
     queue_rel_path: str = ".omcl/queue.json",
+    timeout_sec: int | None = None,
 ) -> str:
     criteria_md = "\n".join(f"- {c}" for c in task["acceptance_criteria"])
     cmds_md = "\n".join(f"- `{c}`" for c in task["verification_commands"])
@@ -597,6 +634,17 @@ def build_implementor_prompt(
     if extra_rules:
         extra_rules_md = "\n" + "\n".join(f"{idx + 6}. {rule}" for idx, rule in enumerate(extra_rules))
     schema_text = IMPLEMENTOR_SCHEMA_PATH.read_text(encoding="utf-8")
+    budget_md = ""
+    if timeout_sec:
+        minutes = max(1, int(timeout_sec) // 60)
+        reserve = min(10, max(1, minutes // 10))
+        budget_md = (
+            f" **Your time budget is wall-clock: {minutes} minutes for this attempt.** Check the clock "
+            f"(for example `date`) when you start and again whenever you are unsure how much is left. Ending "
+            f"early with criteria unmet fails the attempt, so keep implementing and verifying until every "
+            f"acceptance criterion is met or about {reserve} minute(s) remain; never stop to hand off, or report "
+            f"the budget as spent, while time remains."
+        )
 
     return f"""You are the **Implementor Agent** for repository `{queue_data.get('project', 'project')}`.
 
@@ -628,7 +676,7 @@ def build_implementor_prompt(
 2. Run all required verification commands and fix any build warnings, test failures, or regressions before finishing.
 3. Do NOT modify `{queue_rel_path}` or commit to git (OMCL handles queue state and optional commits).
 4. If you encounter an unresolvable external blocker (missing required tool/credential/network asset or contradictory spec) that cannot be fixed by retrying, return `"status": "BLOCKED"` with a clear `"blocked_reason"`.
-5. {BOUNDED_COMMANDS_RULE}
+5. {BOUNDED_COMMANDS_RULE}{budget_md}
 6. Your FINAL response MUST be a single valid JSON object matching the schema below (no extra commentary outside JSON).{extra_rules_md}
 
 ```json
@@ -645,6 +693,7 @@ def build_reviewer_prompt(
     impl_result: dict[str, Any],
     git_status_text: str,
     git_diff_stat: str,
+    verification: list[dict[str, Any]] | None = None,
 ) -> str:
     criteria_md = "\n".join(f"- {c}" for c in task["acceptance_criteria"])
     cmds_md = "\n".join(f"- `{c}`" for c in task["verification_commands"])
@@ -654,6 +703,14 @@ def build_reviewer_prompt(
     if extra_rules:
         extra_rules_md = "\n" + "\n".join(f"{idx + 8}. {rule}" for idx, rule in enumerate(extra_rules))
     schema_text = REVIEWER_SCHEMA_PATH.read_text(encoding="utf-8")
+    verification_md = ""
+    if verification is not None:
+        verification_md = (
+            "\n### Supervisor-Run Verification (OMCL ran these itself after the implementor finished; "
+            "they all passed, do not rely on the implementor's own claims instead)\n"
+            + format_verification(verification, with_output=False)
+            + "\n"
+        )
 
     return f"""You are the **Independent Reviewer Agent** for repository `{queue_data.get('project', 'project')}`.
 
@@ -672,7 +729,7 @@ def build_reviewer_prompt(
 
 ### Verification Commands
 {cmds_md}
-
+{verification_md}
 ### Implementor Report
 ```json
 {json.dumps(impl_result, indent=2)}
@@ -705,6 +762,115 @@ def build_reviewer_prompt(
 
 Return a JSON instance with actual values, not the schema. The top level is ONE review object with exactly the keys `verdict`, `summary`, `acceptance_checks`, `issues` and `blocked_reason`. Never return a single acceptance check (`criterion`/`passed`/`evidence`) or a single issue on its own: they go inside the arrays.
 """
+
+
+def run_process_tree(
+    cmd: list[str] | str,
+    cwd: Path,
+    env: dict[str, str],
+    stdin_text: str | None,
+    stdin_path: Path | None,
+    stdout_path: Path,
+    stderr_path: Path,
+    timeout_sec: float,
+) -> tuple[str, str, int]:
+    """Run cmd and return (stdout, stderr, exit_code); raise subprocess.TimeoutExpired on timeout.
+
+    On Windows the whole process tree runs in a kill-on-close Job Object, so a timeout also ends the shells,
+    servers and browsers the agent started. Elsewhere subprocess.run kills only the direct child.
+    """
+    if os.name == "nt":
+        for path in (stdout_path, stderr_path):
+            path.unlink(missing_ok=True)
+        resolved_cmd = cmd if isinstance(cmd, str) else [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
+        result = winjob.run_tree(
+            resolved_cmd,
+            cwd=cwd,
+            stdin_path=stdin_path,
+            stdout_path=stdout_path,
+            stderr_path=stderr_path,
+            timeout_sec=timeout_sec,
+            env=env,
+        )
+        out = stdout_path.read_text(encoding="utf-8", errors="replace")
+        err = stderr_path.read_text(encoding="utf-8", errors="replace")
+        if result["reason"] == "timeout":
+            raise subprocess.TimeoutExpired(cmd, timeout_sec, output=out, stderr=err)
+        return out, err, int(result["exit_code"])
+    proc = subprocess.run(
+        cmd,
+        input=stdin_text,
+        cwd=str(cwd),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_sec,
+        check=False,
+    )
+    return proc.stdout or "", proc.stderr or "", proc.returncode
+
+
+VERIFY_TAIL_CHARS = 3000
+
+
+def run_verification_commands(
+    commands: list[str],
+    repo_root: Path,
+    env: dict[str, str],
+    attempt_dir: Path,
+    timeout_sec: float,
+) -> list[dict[str, Any]]:
+    """Run each task verification command through the shell, outside the agents' control.
+
+    The implementor's own report of what passed is not evidence; this is what the repository does when the
+    commands are run after the implementor has exited.
+    """
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+    for index, command in enumerate(commands, start=1):
+        out_path = attempt_dir / f"verify_{index}_stdout.log"
+        err_path = attempt_dir / f"verify_{index}_stderr.log"
+        shell: list[str] | str = (
+            f'"{os.environ.get("COMSPEC", "cmd.exe")}" /d /s /c "{command}"' if os.name == "nt" else ["sh", "-c", command]
+        )
+        started = dt.datetime.now(dt.timezone.utc)
+        timed_out = False
+        try:
+            out, err, code = run_process_tree(shell, repo_root, env, None, None, out_path, err_path, timeout_sec)
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            code = 124
+            out = exc.output if isinstance(exc.output, str) else ""
+            err = exc.stderr if isinstance(exc.stderr, str) else ""
+        except OSError as exc:
+            code, out, err = 126, "", f"Could not start verification command: {exc}"
+        out_path.write_text(out, encoding="utf-8")
+        err_path.write_text(err + ("\nTIMEOUT after %ss\n" % timeout_sec if timed_out else ""), encoding="utf-8")
+        tail = (out + ("\n" if out and err else "") + err)[-VERIFY_TAIL_CHARS:]
+        results.append(
+            {
+                "command": command,
+                "exit_code": code,
+                "passed": code == 0,
+                "timed_out": timed_out,
+                "duration_sec": round((dt.datetime.now(dt.timezone.utc) - started).total_seconds(), 2),
+                "output_tail": tail,
+                "log": str(out_path),
+            }
+        )
+    return results
+
+
+def format_verification(results: list[dict[str, Any]], with_output: bool) -> str:
+    lines: list[str] = []
+    for r in results:
+        state = "PASSED" if r["passed"] else ("TIMED OUT" if r.get("timed_out") else f"FAILED (exit {r['exit_code']})")
+        lines.append(f"- `{r['command']}`: {state} in {r['duration_sec']}s")
+        if with_output and not r["passed"] and r.get("output_tail"):
+            lines.append("  ```\n  " + r["output_tail"].strip().replace("\n", "\n  ") + "\n  ```")
+    return "\n".join(lines) or "(no verification commands)"
 
 
 @dataclasses.dataclass
@@ -776,22 +942,17 @@ def default_agent_executor(
     stdin_payload = None if resolved.runner == "agy" else prompt
     started = dt.datetime.now(dt.timezone.utc)
     try:
-        proc = subprocess.run(
+        stdout_text, stderr_text, exit_code = run_process_tree(
             cmd,
-            input=stdin_payload,
-            cwd=str(repo_root),
-            env=child_env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_sec,
-            check=False,
+            repo_root,
+            child_env,
+            stdin_payload,
+            None if stdin_payload is None else prompt_path,
+            stdout_path,
+            stderr_path,
+            timeout_sec,
         )
         duration = (dt.datetime.now(dt.timezone.utc) - started).total_seconds()
-        stdout_text = proc.stdout or ""
-        stderr_text = proc.stderr or ""
-        exit_code = proc.returncode
     except subprocess.TimeoutExpired as exc:
         duration = (dt.datetime.now(dt.timezone.utc) - started).total_seconds()
         stdout_text = (exc.stdout or "") if isinstance(exc.stdout, str) else ""
@@ -1063,6 +1224,8 @@ def run_single_task(
     dry_run: bool = False,
     auto_commit: bool = False,
     executor: AgentExecutor = default_agent_executor,
+    verify_gate: bool = False,
+    verify_timeout_sec: int = 1800,
 ) -> str:
     queue_data = load_json(paths.queue_path)
     by_id = {t["id"]: t for t in queue_data["tasks"]}
@@ -1127,7 +1290,7 @@ def run_single_task(
             f"{task['id']} -> Implementor ({impl_model.runner}/{impl_model.model})"
         )
         print_queue_snapshot(queue_data)
-        impl_prompt = build_implementor_prompt(queue_data, task, attempt_num, max_attempts, queue_rel)
+        impl_prompt = build_implementor_prompt(queue_data, task, attempt_num, max_attempts, queue_rel, timeout_sec)
         impl_res = executor(
             impl_model,
             models_cfg,
@@ -1193,6 +1356,38 @@ def run_single_task(
             f"  {paint('[IMPL DONE]', ANSI_GREEN)} {task['id']} ({format_duration(impl_res.duration_sec)}): "
             f"{impl_parsed.get('summary', '')}"
         )
+        verification: list[dict[str, Any]] | None = None
+        if verify_gate:
+            print(f"  {paint('[VERIFY]', ANSI_CYAN)} {task['id']}: running {len(task['verification_commands'])} verification command(s)")
+            verification = run_verification_commands(
+                task["verification_commands"],
+                paths.repo_root,
+                build_subprocess_env(queue_data),
+                attempt_dir,
+                verify_timeout_sec,
+            )
+            attempt_record["verification"] = verification
+            failed_checks = [r for r in verification if not r["passed"]]
+            if failed_checks:
+                reason = "Verification failed: " + "; ".join(
+                    f"`{r['command']}` " + ("timed out" if r["timed_out"] else f"exit {r['exit_code']}") for r in failed_checks
+                )
+                print(f"  {paint('[VERIFY FAILED]', ANSI_YELLOW)} {task['id']} (attempt {attempt_num}/{max_attempts}): {reason}")
+                attempt_record["finished_at"] = utc_now_iso()
+                task.setdefault("history", []).append(attempt_record)
+                if attempt_num >= max_attempts:
+                    total_str = _record_task_elapsed()
+                    task["status"] = "blocked"
+                    task["blocked_reason"] = f"Failed verification after {max_attempts} attempts: {reason}"
+                    atomic_write_json(paths.queue_path, queue_data)
+                    print(f"  {paint('[BLOCKED]', ANSI_RED)} {task['id']} (task total {total_str}): {task['blocked_reason']}")
+                    print_queue_snapshot(queue_data)
+                    return "blocked"
+                task["status"] = "pending"
+                atomic_write_json(paths.queue_path, queue_data)
+                print_queue_snapshot(queue_data)
+                continue
+
         task["status"] = "in_review"
         atomic_write_json(paths.queue_path, queue_data)
 
@@ -1205,7 +1400,7 @@ def run_single_task(
         )
         print_queue_snapshot(queue_data)
         rev_prompt = build_reviewer_prompt(
-            queue_data, task, attempt_num, max_attempts, impl_parsed, git_status_before, git_diff_stat
+            queue_data, task, attempt_num, max_attempts, impl_parsed, git_status_before, git_diff_stat, verification
         )
         def _review() -> AgentInvocationResult:
             return executor(
@@ -1331,7 +1526,7 @@ def cmd_init(args: argparse.Namespace, paths: WorkspacePaths) -> int:
 
     gitignore_dest = target_dir / ".gitignore"
     if not gitignore_dest.exists() or args.force:
-        gitignore_dest.write_text("runs/\n__pycache__/\n*.tmp\n", encoding="utf-8", newline="\n")
+        gitignore_dest.write_text("runs/\n__pycache__/\n*.tmp\nrun.lock\n", encoding="utf-8", newline="\n")
         files_written.append(str(gitignore_dest))
 
     print(f"{paint('[INIT]', ANSI_GREEN)} Initialized OMCL workspace for '{project_name}' in {target_dir}")
@@ -1563,6 +1758,8 @@ def cmd_run(args: argparse.Namespace, paths: WorkspacePaths) -> int:
             yolo=args.yolo,
             dry_run=args.dry_run,
             auto_commit=args.auto_commit,
+            verify_gate=args.verify_gate or bool((queue_data.get("defaults") or {}).get("verify_gate")),
+            verify_timeout_sec=args.verify_timeout,
         )
         executed += 1
 
@@ -1651,7 +1848,7 @@ def cmd_reset(args: argparse.Namespace, paths: WorkspacePaths) -> int:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="omcl",
-        description="OMCL — Orchestrated Maker-Checker Loop for agy/agv, claude, and codex.",
+        description="OMCL — Orchestrated Maker-Checker Loop for agy/agv, claude, codex, and opencode.",
     )
     parser.add_argument("--repo", type=Path, default=None, help="Target git repository root (default: current directory)")
     parser.add_argument(
@@ -1690,7 +1887,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "--runner",
             default="agy",
             choices=sorted(RUNNER_ALIASES.keys()),
-            help="CLI runner: agy (alias agv), claude, codex, or mixed (default: agy)",
+            help="CLI runner: agy (alias agv), claude, codex, opencode, or mixed (default: agy)",
         )
         p.add_argument(
             "--implementor-runner",
@@ -1723,6 +1920,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--timeout", type=int, default=1800, help="Per-agent timeout in seconds (default: 1800)")
     p_run.add_argument("--dry-run", action="store_true", help="Print commands without executing agents")
+    p_run.add_argument(
+        "--verify-gate",
+        action="store_true",
+        help="Run each task's verification_commands in the shell after the implementor finishes; a failure "
+        "spends the attempt without a review (also enabled by defaults.verify_gate in queue.json)",
+    )
+    p_run.add_argument(
+        "--verify-timeout", type=int, default=1800, help="Per verification command timeout in seconds (default: 1800)"
+    )
     p_run.add_argument(
         "--auto-commit",
         action="store_true",
@@ -1759,6 +1965,20 @@ def main(argv: list[str] | None = None) -> int:
         runs_dir=args.runs_dir,
     )
 
+    mutates_queue = args.command in ("promote", "unblock", "block", "reset") or (
+        args.command == "run" and not args.dry_run
+    )
+    if mutates_queue:
+        try:
+            with Lease(paths.state_dir / LEASE_NAME, f"omcl {args.command}"):
+                return dispatch(args, paths, parser)
+        except LeaseHeld as exc:
+            print(f"{paint('Queue is in use:', ANSI_RED)} {exc}", file=sys.stderr)
+            return 3
+    return dispatch(args, paths, parser)
+
+
+def dispatch(args: argparse.Namespace, paths: WorkspacePaths, parser: argparse.ArgumentParser) -> int:
     if args.command == "init":
         return cmd_init(args, paths)
     if args.command == "status":

@@ -6,12 +6,14 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 
 from omcl import cli as omcl
+from omcl.lease import Lease, LeaseHeld, pid_alive
 
 
 def make_sample_queue() -> dict[str, Any]:
@@ -101,10 +103,19 @@ class TestOMCL(unittest.TestCase):
         self.assertEqual(codex_comp.runner, "codex")
         self.assertEqual(codex_comp.model, "gpt-6.2-sol")
 
+        self.assertEqual(omcl.normalize_runner_name("opencode"), "opencode")
+
+        opencode_comp = omcl.resolve_model(self.models_cfg, "opencode", "competent")
+        self.assertEqual(opencode_comp.runner, "opencode")
+        self.assertEqual(opencode_comp.model, "deepseek-v4.1-flash")
+        with self.assertRaises(ValueError):
+            omcl.resolve_model(self.models_cfg, "opencode", "smart")
+
         mixed_smart = omcl.resolve_model(self.models_cfg, "mixed", "smart")
         mixed_comp = omcl.resolve_model(self.models_cfg, "mixed", "competent")
         self.assertEqual(mixed_smart.runner, "agy")
-        self.assertEqual(mixed_comp.runner, "codex")
+        self.assertEqual(mixed_comp.runner, "opencode")
+        self.assertEqual(mixed_comp.model, "deepseek-v4.1-flash")
 
     def test_cli_command_builders(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -140,6 +151,54 @@ class TestOMCL(unittest.TestCase):
                     self.assertIn("--tools", cmd_rev)
                     schema_arg = cmd_impl[cmd_impl.index("--json-schema") + 1]
                     self.assertNotIn("$schema", json.loads(schema_arg))
+
+            opencode_resolved = omcl.resolve_model(self.models_cfg, "opencode", "competent")
+            oc_impl = omcl.build_cli_command(
+                opencode_resolved,
+                self.models_cfg,
+                "implementor",
+                omcl.IMPLEMENTOR_SCHEMA_PATH,
+                repo,
+                prompt_text="implement this",
+            )
+            oc_rev = omcl.build_cli_command(
+                opencode_resolved,
+                self.models_cfg,
+                "reviewer",
+                omcl.REVIEWER_SCHEMA_PATH,
+                repo,
+                prompt_text="review this",
+            )
+            oc_yolo = omcl.build_cli_command(
+                opencode_resolved,
+                self.models_cfg,
+                "implementor",
+                omcl.IMPLEMENTOR_SCHEMA_PATH,
+                repo,
+                yolo=True,
+                prompt_text="implement this",
+            )
+            self.assertEqual(
+                oc_impl,
+                ["opencode", "run", "--model", "deepseek-v4.1-flash", "--standalone", "--archived", "--auto"],
+            )
+            self.assertEqual(
+                oc_rev,
+                ["opencode", "run", "--model", "deepseek-v4.1-flash", "--standalone", "--archived"],
+            )
+            self.assertEqual(oc_yolo.count("--auto"), 1)
+
+            server_cfg = json.loads(json.dumps(self.models_cfg))
+            server_cfg["runners"]["opencode"]["extra_args"] = ["--server", "http://127.0.0.1:4096"]
+            oc_server = omcl.build_cli_command(
+                opencode_resolved,
+                server_cfg,
+                "reviewer",
+                omcl.REVIEWER_SCHEMA_PATH,
+                repo,
+                prompt_text="review this",
+            )
+            self.assertNotIn("--standalone", oc_server)
 
     def test_subprocess_env_injection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -486,6 +545,123 @@ class TestOMCL(unittest.TestCase):
         self.assertEqual(omcl.format_duration(12.34), "12.3s")
         self.assertEqual(omcl.format_duration(125), "2m 05s")
         self.assertEqual(omcl.format_duration(3725), "1h 02m 05s")
+
+
+    def _ok(self, **parsed: Any) -> "omcl.AgentInvocationResult":
+        return omcl.AgentInvocationResult(
+            ok=True, exit_code=0, parsed=parsed, stdout="", stderr="", error=None, command=["mock"], duration_sec=0.1
+        )
+
+    def _gate_run(self, command: str, attempts: int = 1) -> tuple[str, list[str], dict[str, Any], list[str]]:
+        queue = make_sample_queue()
+        queue["tasks"][0]["verification_commands"] = [command]
+        queue["tasks"][0]["max_attempts"] = attempts
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = omcl.resolve_workspace_paths(repo=Path(tmp))
+            omcl.atomic_write_json(paths.queue_path, queue)
+            roles: list[str] = []
+            prompts: list[str] = []
+
+            def fake_exec(resolved, models_cfg, queue_data, role, prompt, *rest):
+                roles.append(role)
+                prompts.append(prompt)
+                if role == "implementor":
+                    return self._ok(status="DONE", summary="done", files_changed=[], checks_run=[], blocked_reason=None)
+                return self._ok(
+                    verdict="APPROVE", summary="ok",
+                    acceptance_checks=[{"criterion": "T1 works", "passed": True, "evidence": "ok"}],
+                    issues=[], blocked_reason=None,
+                )
+
+            outcome = omcl.run_single_task(
+                paths=paths, models_cfg=self.models_cfg, task_id="T1", impl_runner="agy", rev_runner="claude",
+                executor=fake_exec, verify_gate=True, verify_timeout_sec=60,
+            )
+            return outcome, roles, omcl.load_json(paths.queue_path)["tasks"][0], prompts
+
+    def test_verify_gate_failure_spends_the_attempt_without_a_review(self) -> None:
+        failing = f'"{sys.executable}" -c "import sys; print(\'broken build\'); sys.exit(3)"'
+        outcome, roles, task, _ = self._gate_run(failing, attempts=2)
+        self.assertEqual(outcome, "blocked")
+        self.assertEqual(roles, ["implementor", "implementor"])
+        self.assertEqual(task["attempts"], 2)
+        self.assertEqual(task["history"][0]["verification"][0]["exit_code"], 3)
+        self.assertIn("broken build", task["history"][0]["verification"][0]["output_tail"])
+        self.assertIn("Failed verification", task["blocked_reason"])
+
+    def test_verify_gate_pass_reaches_the_reviewer_with_the_results(self) -> None:
+        passing = f'"{sys.executable}" -c "print(1)"'
+        outcome, roles, task, prompts = self._gate_run(passing)
+        self.assertEqual(outcome, "done")
+        self.assertEqual(roles, ["implementor", "reviewer"])
+        self.assertIn("Supervisor-Run Verification", prompts[1])
+        self.assertIn("PASSED", prompts[1])
+
+    def test_failed_verification_output_is_fed_back_to_the_next_attempt(self) -> None:
+        task = make_sample_queue()["tasks"][0]
+        task["history"] = [{"attempt": 1, "started_at": "t", "verification": [
+            {"command": "make test", "exit_code": 2, "passed": False, "timed_out": False, "duration_sec": 1.0,
+             "output_tail": "undefined reference to main"}]}]
+        feedback = omcl.format_previous_attempts(task)
+        self.assertIn("make test", feedback)
+        self.assertIn("undefined reference to main", feedback)
+
+    def test_implementor_prompt_states_the_wall_clock_budget(self) -> None:
+        queue = make_sample_queue()
+        task = queue["tasks"][0]
+        prompt = omcl.build_implementor_prompt(queue, task, 1, 3, timeout_sec=3600)
+        self.assertIn("wall-clock: 60 minutes", prompt)
+        self.assertIn("about 6 minute(s) remain", prompt)
+        self.assertNotIn("wall-clock", omcl.build_implementor_prompt(queue, task, 1, 3))
+
+    def test_lease_blocks_a_live_owner_and_replaces_a_stale_one(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "run.lock"
+            path.write_text(json.dumps({"pid": os.getppid(), "what": "other run", "started": "now"}), encoding="utf-8")
+            with self.assertRaises(LeaseHeld):
+                Lease(path, "second").acquire()
+            path.write_text(json.dumps({"pid": 0x7FFFFFF0, "what": "dead run"}), encoding="utf-8")
+            with Lease(path, "third"):
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["pid"], os.getpid())
+            self.assertFalse(path.exists())
+
+    def test_queue_commands_refuse_while_a_run_holds_the_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            paths = omcl.resolve_workspace_paths(repo=repo)
+            omcl.atomic_write_json(paths.queue_path, make_sample_queue())
+            (paths.state_dir / omcl.LEASE_NAME).write_text(
+                json.dumps({"pid": os.getppid(), "what": "omcl run", "started": "now"}), encoding="utf-8"
+            )
+            rc = omcl.main(["--repo", str(repo), "--color", "never", "reset", "T1"])
+            self.assertEqual(rc, 3)
+
+    @unittest.skipUnless(os.name == "nt", "Windows Job Objects")
+    def test_timeout_kills_the_whole_process_tree(self) -> None:
+        import subprocess
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            pid_file = tmp_path / "child.pid"
+            script = tmp_path / "parent.py"
+            script.write_text(
+                "import subprocess, sys, time\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+                f"open(r'{pid_file}', 'w').write(str(child.pid))\n"
+                "time.sleep(120)\n",
+                encoding="utf-8",
+            )
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                omcl.run_process_tree(
+                    [sys.executable, str(script)], tmp_path, dict(os.environ), None, None,
+                    tmp_path / "out.log", tmp_path / "err.log", 3,
+                )
+            self.assertLess(time.monotonic() - started, 30)
+            child_pid = int(pid_file.read_text(encoding="utf-8"))
+            time.sleep(0.5)
+            self.assertFalse(pid_alive(child_pid), "the grandchild outlived the timeout")
 
 
 if __name__ == "__main__":

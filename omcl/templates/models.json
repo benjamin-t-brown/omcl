@@ -1,5 +1,5 @@
 {
-  "description": "Maps Facilitator model tiers ('smart' vs 'competent') to CLI model names for agy, claude, and codex.",
+  "description": "Maps Facilitator model tiers ('smart' vs 'competent') to CLI model names for agy, claude, codex, and opencode.",
   "tiers": {
     "smart": {
       "description": "High-reasoning tier for architecture, security hardening, protocols, concurrency, and critical reviews (e.g., Claude Opus, Google Gemini 4 Neon).",
@@ -24,7 +24,7 @@
       "tiers": {
         "smart": {
           "model": "gemini-4-neon-high",
-          "alternatives": ["claude-opus-5-5-high", "gemini-4-neon-xhigh"],
+          "alternatives": ["claude-opus-5-5-high", "gemini-4-neon-medium"],
           "effort": "high"
         },
         "competent": {
@@ -69,23 +69,36 @@
         "competent": {
           "model": "gpt-6.2-sol",
           "alternatives": ["gpt-6.2-sol"],
-          "config_overrides": ["model_reasoning_effort=\"medium\""]
+          "config_overrides": ["model_reasoning_effort=\"low\""]
         }
       },
       "implementor_sandbox": "workspace-write",
       "reviewer_sandbox": "workspace-write",
       "extra_args": []
+    },
+    "opencode": {
+      "executable": "opencode",
+      "aliases": [],
+      "tiers": {
+        "competent": {
+          "model": "deepseek-v4.1-flash",
+          "alternatives": ["deepseek-v4.1-flash"]
+        }
+      },
+      "extra_args": ["--archived"],
+      "implementor_extra_args": ["--auto"],
+      "reviewer_extra_args": []
     }
   },
   "mixed_defaults": {
-    "description": "Used when --runner mixed is selected: maps each tier to a specific runner + model.",
+    "description": "Used when --runner mixed is selected: maps each tier to a specific runner + model (opencode is configured for competent/implementor tasks; smart uses agy).",
     "smart": {
       "runner": "agy",
       "model": "gemini-4-neon-high"
     },
     "competent": {
-      "runner": "codex",
-      "model": "gpt-6.2-sol"
+      "runner": "opencode",
+      "model": "deepseek-v4.1-flash"
     }
   }
 }

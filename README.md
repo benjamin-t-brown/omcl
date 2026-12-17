@@ -48,15 +48,18 @@ omcl status
 omcl next --runner agy
 omcl next --runner claude
 omcl next --runner codex
+omcl next --runner opencode
 omcl next --runner mixed
 
 # 4. Run one task or loop through the active phase (auto-stops on blocked)
 omcl run --runner agy --loop --auto-commit
 omcl run --runner codex --loop --auto-commit
 omcl run --runner claude --loop --auto-commit
+omcl run --runner opencode --loop --auto-commit
 omcl run --runner mixed --loop --auto-commit
 
-# Cross-CLI review (e.g. Codex implements, Claude reviews)
+# Cross-CLI review (e.g. OpenCode/DeepSeek or Codex implements, Claude/AGY reviews)
+omcl run --implementor-runner opencode --reviewer-runner agy --loop --auto-commit
 omcl run --implementor-runner codex --reviewer-runner claude --loop --auto-commit
 
 # 5. Once Phase 1 is complete, promote Phase 2 from backlog.json
@@ -75,7 +78,7 @@ omcl reset P1-01 --clear-history
 
 ## Customizing Models & Project Environment
 
-- **Models (`.omcl/models.json`)**: Customize exact model slugs for `agy`, `claude`, `codex`, and `mixed_defaults`, or override at runtime with `--smart-model` / `--competent-model`.
+- **Models (`.omcl/models.json`)**: Customize exact model slugs for `agy`, `claude`, `codex`, `opencode`, and `mixed_defaults`, or override at runtime with `--smart-model` / `--competent-model`. Note that `opencode` defaults `competent` to `deepseek-v4.1-flash` with `smart` unset (intended for `competent` / implementor runs via `mixed_defaults` or `--implementor-runner opencode`).
 - **Environment & Project Rules (`.omcl/queue.json`)**:
   - `context`: Key-value locked decisions injected into every agent prompt.
   - `environment.path_prepend` / `environment.env`: Directories prepended to `PATH` and environment variables injected into agent subprocesses (e.g., MSYS2, emsdk, virtualenv bin dirs).
@@ -84,3 +87,10 @@ omcl reset P1-01 --clear-history
 ## License
 
 MIT — see [`LICENSE`](LICENSE).
+
+## Safety and verification
+
+- **Process trees (Windows):** every agent CLI and verification command runs in a kill-on-close Job Object (`omcl/winjob.py`). A timeout or Ctrl+C ends the agent's whole process tree, including shells, servers and browsers it started, not only the direct child.
+- **One writer at a time:** `omcl run` (without `--dry-run`), `promote`, `unblock`, `block` and `reset` take a lease file, `run.lock` in the state directory, holding the owner's pid. A second command exits with code 3 while a live owner holds it; a lease left by a dead process is replaced.
+- **Supervisor-run verification gate:** with `--verify-gate` (or `"defaults": {"verify_gate": true}` in `queue.json`), OMCL runs each task's `verification_commands` in the shell itself after the implementor finishes. A failure spends the attempt without a review and its output tail is fed to the next attempt; on success the results are shown to the reviewer. `--verify-timeout` bounds each command (default 1800 s). Commands must be real shell commands.
+- **Wall-clock budget:** the implementor prompt states the `--timeout` as wall-clock minutes, tells the agent to check the clock, and says that stopping early with criteria unmet fails the attempt.

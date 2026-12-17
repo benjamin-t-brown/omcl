@@ -12,7 +12,7 @@
   "implementor_rules": [],
   "reviewer_rules": [],
   "defaults": {
-    "max_attempts": 3
+    "max_attempts": 2
   },
   "tasks": [
     {
@@ -31,10 +31,10 @@
       ],
       "model_recommendations": {
         "implementor": "competent",
-        "reviewer": "smart",
-        "rationale": "Example assignment: competent implements, smart reviews."
+        "reviewer": "competent",
+        "rationale": "Bounded task: competent implements and reviews; reserve smart reviewer for architecture/security/concurrency/protocol tasks."
       },
-      "max_attempts": 3,
+      "max_attempts": 2,
       "status": "pending",
       "attempts": 0,
       "blocked_reason": null,
